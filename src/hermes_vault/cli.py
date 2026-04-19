@@ -372,7 +372,7 @@ def broker_list(ctx: typer.Context, agent: str = typer.Option(..., "--agent")) -
 def broker_ssh(
     ctx: typer.Context,
     service: str = typer.Option(..., "--service", "-s"),
-    agent: str = typer.Option(..., "--agent"),
+    agent: str = typer.Option(..., "--agent", "-a"),
     ttl: int = typer.Option(900, "--ttl"),
 ) -> None:
     """Get SSH credential material — writes key to temp file, returns env vars."""
