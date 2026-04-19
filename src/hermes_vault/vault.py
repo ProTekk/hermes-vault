@@ -182,8 +182,6 @@ class Vault:
             )
 
         # Build metadata dict with SSH-specific info
-        import base64
-
         # Store key data encrypted in metadata (still protected by vault encryption)
         metadata = {
             "key_data": key_data,
