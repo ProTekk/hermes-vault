@@ -148,3 +148,88 @@ class Scanner:
 
     def _classify_plaintext_path(self, path: Path) -> tuple[FindingSeverity, str]:
         return self.policy.classify_plaintext_storage(path)
+
+    def scan_ssh_config(self, config_path: Path) -> list[FindingRecord]:
+        """Parse an SSH config file and detect IdentityFile/ProxyJump references."""
+        findings: list[FindingRecord] = []
+        if not config_path.exists():
+            return findings
+
+        content = config_path.read_text(encoding="utf-8", errors="ignore")
+        lines = content.splitlines()
+
+        current_host = None
+        current_user = None
+        current_identity_files = []
+        current_proxy_jump = None
+
+        for line_number, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            # Parse Host directive
+            if stripped.lower().startswith("host "):
+                # Flush previous block
+                if current_host and current_identity_files:
+                    for idf in current_identity_files:
+                        findings.append(
+                            FindingRecord(
+                                severity=FindingSeverity.medium,
+                                kind="ssh_identity_file",
+                                path=str(config_path),
+                                service="ssh",
+                                recommendation=f"Import the key at '{idf}' into Hermes Vault for host '{current_host}'.",
+                                line_number=line_number,
+                                detail=f"IdentityFile for Host {current_host}",
+                            )
+                        )
+                current_host = stripped[5:].strip()
+                current_user = None
+                current_identity_files = []
+                current_proxy_jump = None
+                continue
+
+            # Parse User directive
+            if stripped.lower().startswith("user "):
+                current_user = stripped[5:].strip()
+                continue
+
+            # Parse IdentityFile directive
+            if stripped.lower().startswith("identityfile "):
+                idf = stripped[13:].strip().strip("\"'")
+                current_identity_files.append(idf)
+                continue
+
+            # Parse ProxyJump directive
+            if stripped.lower().startswith("proxyjump "):
+                pj = stripped[10:].strip()
+                current_proxy_jump = pj
+                findings.append(
+                    FindingRecord(
+                        severity=FindingSeverity.medium,
+                        kind="ssh_proxy_jump",
+                        path=str(config_path),
+                        service="ssh",
+                        recommendation=f"Store jump host credentials for '{pj}' in Hermes Vault.",
+                        line_number=line_number,
+                        detail=f"ProxyJump for Host {current_host}",
+                    )
+                )
+
+        # Flush last block
+        if current_host and current_identity_files:
+            for idf in current_identity_files:
+                findings.append(
+                    FindingRecord(
+                        severity=FindingSeverity.medium,
+                        kind="ssh_identity_file",
+                        path=str(config_path),
+                        service="ssh",
+                        recommendation=f"Import the key at '{idf}' into Hermes Vault for host '{current_host}'.",
+                        line_number=len(lines),
+                        detail=f"IdentityFile for Host {current_host}",
+                    )
+                )
+
+        return findings

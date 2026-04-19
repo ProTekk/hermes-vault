@@ -368,6 +368,22 @@ def broker_list(ctx: typer.Context, agent: str = typer.Option(..., "--agent")) -
     console.print_json(data=json.dumps(broker.list_available_credentials(agent)))
 
 
+@broker_app.command("ssh")
+def broker_ssh(
+    ctx: typer.Context,
+    service: str = typer.Option(..., "--service", "-s"),
+    agent: str = typer.Option(..., "--agent"),
+    ttl: int = typer.Option(900, "--ttl"),
+) -> None:
+    """Get SSH credential material — writes key to temp file, returns env vars."""
+    _, _, broker = build_services(prompt=True)
+    decision = broker.get_ssh_material(service=service, agent_id=agent, ttl=ttl)
+    if not decision.allowed:
+        console.print_json(data=decision.model_dump_json())
+        raise typer.Exit(code=1)
+    console.print_json(data=json.dumps(decision.model_dump(mode="json")))
+
+
 @_typer_app.command("generate-skill")
 def generate_skill(
     ctx: typer.Context,
@@ -414,6 +430,151 @@ def restore_vault(
         raise typer.Exit(code=1)
     imported = vault.import_backup(backup)
     console.print(f"[green]Restored {len(imported)} credential(s) from {input}[/green]")
+
+
+# ── SSH credential commands ─────────────────────────────────────────────────────
+
+@_typer_app.command("add-ssh-key")
+def add_ssh_key(
+    ctx: typer.Context,
+    path: Path = typer.Option(..., "--path", "-p", help="Path to the SSH private key file"),
+    alias: str = typer.Option("default", "--alias", "-a", help="Alias for this credential"),
+    service: str = typer.Option("ssh", "--service", help="Service name (default: ssh)"),
+    host: str = typer.Option(None, "--host", "-h", help="Target host this key is for"),
+    user: str = typer.Option(None, "--user", "-u", help="SSH username"),
+    port: int = typer.Option(22, "--port", help="SSH port (default: 22)"),
+    key_type: str = typer.Option(None, "--key-type", help="Key type (ssh-rsa, ssh-ed25519, etc.)"),
+    is_jump: bool = typer.Option(False, "--jump-host", help="Mark as jump/relay host credential"),
+) -> None:
+    """Add an SSH private key to the vault with host/user metadata."""
+    if not path.exists():
+        raise typer.BadParameter(f"Key file not found: {path}")
+    key_data = path.read_text(encoding="utf-8")
+    vault, _, _ = build_services(prompt=True)
+
+    try:
+        record = vault.add_ssh_credential(
+            service=service,
+            alias=alias,
+            key_data=key_data,
+            host=host or "any",
+            user=user or "any",
+            port=port,
+            key_type=key_type,
+            is_jump_host=is_jump,
+        )
+        console.print(f"[green]Stored SSH key[/green] alias='{record.alias}' service='{record.service}' type='{record.credential_type}'")
+        if host:
+            console.print(f"  Target: {user or '?'}@{host}:{port}")
+        if is_jump:
+            console.print(f"  [yellow]Jump host credential[/yellow]")
+    except DuplicateCredentialError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@_typer_app.command("add-sudo-password")
+def add_sudo_password(
+    ctx: typer.Context,
+    alias: str = typer.Option("default", "--alias", "-a", help="Alias for this credential"),
+    service: str = typer.Option("ssh", "--service", help="Service name (default: ssh)"),
+    host: str = typer.Option(..., "--host", "-h", help="Target host for sudo"),
+    user: str = typer.Option(..., "--user", "-u", help="Target user account"),
+    password: str | None = typer.Option(None, "--password", "-p", help="Sudo password (or prompt if omitted)"),
+    requires_tty: bool = typer.Option(False, "--requires-tty", help="Mark as requiring TTY"),
+) -> None:
+    """Add a sudo password credential to the vault."""
+    vault, _, _ = build_services(prompt=True)
+    password_value = password or typer.prompt("Sudo password", hide_input=True)
+
+    try:
+        record = vault.add_sudo_credential(
+            service=service,
+            alias=alias,
+            password=password_value,
+            host=host,
+            user=user,
+            requires_tty=requires_tty,
+        )
+        console.print(f"[green]Stored sudo credential[/green] alias='{record.alias}' for {user}@{host}")
+    except DuplicateCredentialError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@_typer_app.command("import-ssh")
+def import_ssh_config(
+    ctx: typer.Context,
+    config_path: Path = typer.Option(..., "--config", "-c", help="Path to SSH config file"),
+    key_dir: Path = typer.Option(Path("~/.ssh").expanduser(), "--key-dir", help="Directory to scan for referenced keys"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be imported without storing"),
+) -> None:
+    """Scan an SSH config file and detect IdentityFile/ProxyJump references."""
+    vault, _, _ = build_services(prompt=True)
+    scanner = Scanner(get_settings())
+    findings = scanner.scan_ssh_config(config_path)
+
+    if not findings:
+        console.print("[yellow]No SSH credential references found in config.[/yellow]")
+        return
+
+    table = Table(title="SSH Config Findings")
+    table.add_column("Kind")
+    table.add_column("Host")
+    table.add_column("File")
+    table.add_column("Recommendation")
+    for f in findings:
+        table.add_row(
+            f.kind,
+            f.detail or "-",
+            f.path,
+            f.recommendation,
+        )
+    console.print(table)
+
+    if not dry_run:
+        console.print("[yellow]Import from SSH config: use 'add-ssh-key' for each IdentityFile.[/yellow]")
+
+
+@_typer_app.command("ssh-verify")
+def ssh_verify(
+    ctx: typer.Context,
+    service: str = typer.Option(..., "--service", "-s", help="Service name to verify"),
+) -> None:
+    """Verify an SSH credential's connectivity."""
+    vault, _, broker = build_services(prompt=True)
+    result = broker.verify_credential(service)
+    if result.allowed:
+        console.print(f"[green]SSH credential verified:[/green] {result.reason}")
+    else:
+        console.print(f"[red]SSH credential verification failed:[/red] {result.reason}")
+    console.print_json(data=result.model_dump(mode="json"))
+
+
+@_typer_app.command("ssh-list")
+def ssh_list(ctx: typer.Context) -> None:
+    """List all SSH credentials stored in the vault."""
+    vault, _, _ = build_services(prompt=True)
+    records = vault.list_credentials()
+    ssh_creds = [r for r in records if r.credential_type in ("ssh_private_key", "sudo_password")]
+
+    if not ssh_creds:
+        console.print("[yellow]No SSH credentials stored.[/yellow]")
+        return
+
+    table = Table(title="SSH Credentials")
+    table.add_column("Service")
+    table.add_column("Alias")
+    table.add_column("Type")
+    table.add_column("Status")
+    table.add_column("Last Verified")
+    for r in ssh_creds:
+        table.add_row(
+            r.service,
+            r.alias,
+            r.credential_type,
+            r.status.value,
+            r.last_verified_at.isoformat() if r.last_verified_at else "-",
+        )
+    console.print(table)
 
 
 # ── App proxy ──────────────────────────────────────────────────────────────────

@@ -99,6 +99,17 @@ class PolicyEngine:
         effective = min(requested_ttl, agent.max_ttl_seconds)
         return True, "ttl accepted", effective
 
+    def check_host_access(self, agent_id: str, host: str) -> tuple[bool, str]:
+        """Check if an agent is allowed to access a specific host."""
+        agent = self.get_agent_policy(agent_id)
+        if not agent:
+            return False, f"agent '{agent_id}' is not defined in policy"
+        if not agent.allowed_hosts:
+            return True, "no host restrictions configured for agent"
+        if host in agent.allowed_hosts:
+            return True, f"host '{host}' is in allowed hosts list"
+        return False, f"host '{host}' is not in allowed hosts list for agent '{agent_id}'"
+
     def _matches_any(self, path: Path, patterns: list[str]) -> bool:
         text = str(path)
         candidates = {text, text.replace("\\", "/")}

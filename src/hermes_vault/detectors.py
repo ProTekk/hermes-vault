@@ -44,6 +44,25 @@ DETECTORS: list[DetectorPattern] = [
         pattern=re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-]{20,})"),
         recommendation="Review and import this bearer token into Hermes Vault if it is active.",
     ),
+    # SSH key detection patterns
+    DetectorPattern(
+        service="ssh",
+        credential_type="ssh_private_key",
+        pattern=re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----", re.MULTILINE),
+        recommendation="Import this SSH private key into Hermes Vault and remove plaintext copies.",
+    ),
+    DetectorPattern(
+        service="ssh",
+        credential_type="ssh_public_key",
+        pattern=re.compile(r"^(?:ssh-rsa|ssh-ed25519|ssh-dss|ecdsa-sha2-[a-z0-9]+)\s+[A-Za-z0-9+/=]+", re.MULTILINE),
+        recommendation="Review this SSH public key; store the matching private key in Hermes Vault if active.",
+    ),
+    DetectorPattern(
+        service="ssh",
+        credential_type="ssh_host_key",
+        pattern=re.compile(r"Host\s+\S+", re.MULTILINE),
+        recommendation="Check for SSH HostKeyAlias or IdentityFile directives referencing stored credentials.",
+    ),
 ]
 
 ENV_NAME_HINTS = {

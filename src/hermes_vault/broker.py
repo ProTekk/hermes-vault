@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from datetime import datetime, timezone
 
 from hermes_vault.audit import AuditLogger
@@ -16,6 +18,15 @@ SERVICE_ENV_MAP = {
     "google": {"GOOGLE_OAUTH_ACCESS_TOKEN": "{secret}"},
     "minimax": {"MINIMAX_API_KEY": "{secret}"},
     "supabase": {"SUPABASE_ACCESS_TOKEN": "{secret}"},
+}
+
+# SSH credential env template — writes key to temp file and sets SSH config
+SSH_ENV_TEMPLATE = {
+    "SSH_AUTH_SOCK": "{ssh_auth_sock}",
+    "SSH_KEY_FILE": "{key_file}",
+    "SSH_USER": "{user}",
+    "SSH_HOST": "{host}",
+    "SSH_PORT": "{port}",
 }
 
 
@@ -71,6 +82,78 @@ class Broker:
             "ephemeral environment materialization approved",
             ttl_seconds=effective_ttl,
             env=env,
+        )
+
+    def get_ssh_material(self, service: str, agent_id: str, ttl: int) -> BrokerDecision:
+        """Deliver SSH credential material as ephemeral files and env vars.
+
+        Writes the private key to a temp file (chmod 600) and returns
+        SSH config env vars pointing at it. The caller is responsible for
+        cleaning up the temp file after use.
+        """
+        allowed, reason = self.policy.can_access_service(agent_id, service)
+        if not allowed:
+            return self._deny(agent_id, service, "get_ssh_material", reason, ttl_seconds=ttl)
+        ttl_ok, ttl_reason, effective_ttl = self.policy.enforce_ttl(agent_id, ttl)
+        if not ttl_ok:
+            return self._deny(agent_id, service, "get_ssh_material", ttl_reason, ttl_seconds=ttl)
+
+        secret = self.vault.get_secret(service)
+        if not secret:
+            return self._deny(agent_id, service, "get_ssh_material", "credential not found in vault", ttl_seconds=effective_ttl)
+
+        # Extract SSH credential metadata from the stored secret
+        metadata = secret.metadata
+        key_data = metadata.get("key_data", None)
+        host = metadata.get("host", "localhost")
+        user = metadata.get("user")
+        port = metadata.get("port", 22)
+        key_type = metadata.get("key_type", None)
+
+        if not user:
+            return self._deny(agent_id, service, "get_ssh_material", "SSH credential missing 'user' metadata", ttl_seconds=effective_ttl)
+
+        if not key_data:
+            return self._deny(agent_id, service, "get_ssh_material", "SSH credential has no key data", ttl_seconds=effective_ttl)
+
+        # Write key to a temp file with secure permissions
+        key_file_fd, key_file_path = tempfile.mkstemp(prefix="hermes-vault-ssh-", suffix=".key")
+        try:
+            os.write(key_file_fd, key_data.encode("utf-8"))
+            os.close(key_file_fd)
+            os.chmod(key_file_path, 0o600)
+        except Exception:
+            try:
+                os.close(key_file_fd)
+            except Exception:
+                pass
+            return self._deny(agent_id, service, "get_ssh_material", "Failed to write SSH key to temp file", ttl_seconds=effective_ttl)
+
+        env = {
+            "SSH_KEY_FILE": key_file_path,
+            "SSH_USER": user,
+            "SSH_HOST": host,
+            "SSH_PORT": str(port),
+            "SSH_KEY_TYPE": key_type or "auto",
+            "HERMES_VAULT_KEY_FILE": key_file_path,  # for cleanup tracking
+        }
+
+        return self._allow(
+            agent_id,
+            service,
+            "get_ssh_material",
+            f"SSH key material delivered to {key_file_path}",
+            ttl_seconds=effective_ttl,
+            env=env,
+            metadata={
+                "credential_id": secret.metadata.get("_credential_id"),
+                "service": service,
+                "key_file": key_file_path,
+                "host": host,
+                "user": user,
+                "port": port,
+                "key_type": key_type,
+            },
         )
 
     def verify_credential(self, service: str) -> BrokerDecision:

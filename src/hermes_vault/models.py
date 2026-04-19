@@ -19,6 +19,19 @@ class CredentialStatus(str, Enum):
     unknown = "unknown"
 
 
+# Supported credential types
+CREDENTIAL_TYPES = {
+    "api_key",
+    "personal_access_token",
+    "oauth_access_token",
+    "bearer_token",
+    "ssh_private_key",
+    "ssh_public_key",
+    "ssh_host_key",
+    "sudo_password",
+}
+
+
 class Decision(str, Enum):
     allow = "allow"
     deny = "deny"
@@ -74,6 +87,24 @@ class CredentialSecret(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class SSHCredentialMetadata(BaseModel):
+    """Metadata for SSH credential types."""
+    host: str | None = None
+    port: int = 22
+    user: str | None = None
+    key_type: str | None = None  # ssh-rsa, ssh-ed25519, etc.
+    is_private_key: bool = False
+    is_jump_host: bool = False
+    known_hosts: str | None = None
+
+
+class SudoCredentialMetadata(BaseModel):
+    """Metadata for sudo credentials."""
+    host: str | None = None
+    user: str | None = None
+    requires_tty: bool = False
+
+
 class AccessLogRecord(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     timestamp: datetime = Field(default_factory=utc_now)
@@ -102,6 +133,10 @@ class AgentPolicy(BaseModel):
     require_verification_before_reauth: bool = True
     max_ttl_seconds: int = 900
     approval_required_services: list[str] = Field(default_factory=list)
+    # SSH-specific policy fields
+    allowed_hosts: list[str] = Field(default_factory=list)
+    allowed_jump_hosts: list[str] = Field(default_factory=list)
+    require_host_match: bool = False
 
 
 class PolicyConfig(BaseModel):

@@ -160,6 +160,203 @@ class Vault:
             conn.commit()
         return record
 
+    def add_ssh_credential(
+        self,
+        service: str,
+        alias: str,
+        key_data: str,
+        host: str,
+        user: str,
+        port: int = 22,
+        key_type: str | None = None,
+        is_jump_host: bool = False,
+        credential_type: str = "ssh_private_key",
+        scopes: list[str] | None = None,
+        replace_existing: bool = False,
+    ) -> CredentialRecord:
+        """Store an SSH private key credential with host/user metadata."""
+        existing = self._find_by_service_alias(service, alias)
+        if existing and not replace_existing:
+            raise DuplicateCredentialError(
+                f"SSH credential for service '{service}' and alias '{alias}' already exists."
+            )
+
+        # Build metadata dict with SSH-specific info
+        import base64
+
+        # Store key data encrypted in metadata (still protected by vault encryption)
+        metadata = {
+            "key_data": key_data,
+            "host": host,
+            "user": user,
+            "port": port,
+            "key_type": key_type,
+            "is_private_key": True,
+            "is_jump_host": is_jump_host,
+        }
+
+        # Create CredentialSecret with both the key data and metadata
+        secret_payload = CredentialSecret(secret=key_data, metadata=metadata).model_dump_json()
+        encrypted_payload = encrypt_secret(secret_payload, self.key)
+
+        record = existing.model_copy(update={
+            "credential_type": credential_type,
+            "encrypted_payload": encrypted_payload,
+            "scopes": scopes or [],
+            "status": CredentialStatus.unknown,
+            "updated_at": utc_now(),
+            "expiry": None,
+            "crypto_version": CRYPTO_VERSION,
+        }) if existing and replace_existing else CredentialRecord(
+            service=service,
+            alias=alias,
+            credential_type=credential_type,
+            encrypted_payload=encrypted_payload,
+            scopes=scopes or [],
+            crypto_version=CRYPTO_VERSION,
+        )
+
+        with sqlite3.connect(self.db_path) as conn:
+            if existing and replace_existing:
+                conn.execute(
+                    """
+                    UPDATE credentials
+                    SET credential_type = ?, encrypted_payload = ?, status = ?, scopes = ?,
+                        updated_at = ?, last_verified_at = ?, imported_from = ?, expiry = ?, crypto_version = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        record.credential_type,
+                        record.encrypted_payload,
+                        record.status.value,
+                        json.dumps(record.scopes),
+                        record.updated_at.isoformat(),
+                        record.last_verified_at.isoformat() if record.last_verified_at else None,
+                        record.imported_from,
+                        record.expiry.isoformat() if record.expiry else None,
+                        record.crypto_version,
+                        record.id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO credentials (
+                        id, service, alias, credential_type, encrypted_payload, status, scopes,
+                        created_at, updated_at, last_verified_at, imported_from, expiry, crypto_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record.id,
+                        record.service,
+                        record.alias,
+                        record.credential_type,
+                        record.encrypted_payload,
+                        record.status.value,
+                        json.dumps(record.scopes),
+                        record.created_at.isoformat(),
+                        record.updated_at.isoformat(),
+                        record.last_verified_at.isoformat() if record.last_verified_at else None,
+                        record.imported_from,
+                        record.expiry.isoformat() if record.expiry else None,
+                        record.crypto_version,
+                    ),
+                )
+            conn.commit()
+        return record
+
+    def add_sudo_credential(
+        self,
+        service: str,
+        alias: str,
+        password: str,
+        host: str,
+        user: str,
+        requires_tty: bool = False,
+        credential_type: str = "sudo_password",
+        replace_existing: bool = False,
+    ) -> CredentialRecord:
+        """Store a sudo password credential with host/user metadata."""
+        existing = self._find_by_service_alias(service, alias)
+        if existing and not replace_existing:
+            raise DuplicateCredentialError(
+                f"Sudo credential for service '{service}' and alias '{alias}' already exists."
+            )
+
+        metadata = {
+            "host": host,
+            "user": user,
+            "requires_tty": requires_tty,
+        }
+
+        secret_payload = CredentialSecret(secret=password, metadata=metadata).model_dump_json()
+        encrypted_payload = encrypt_secret(secret_payload, self.key)
+
+        record = existing.model_copy(update={
+            "credential_type": credential_type,
+            "encrypted_payload": encrypted_payload,
+            "status": CredentialStatus.unknown,
+            "updated_at": utc_now(),
+            "expiry": None,
+            "crypto_version": CRYPTO_VERSION,
+        }) if existing and replace_existing else CredentialRecord(
+            service=service,
+            alias=alias,
+            credential_type=credential_type,
+            encrypted_payload=encrypted_payload,
+            scopes=[],
+            crypto_version=CRYPTO_VERSION,
+        )
+
+        with sqlite3.connect(self.db_path) as conn:
+            if existing and replace_existing:
+                conn.execute(
+                    """
+                    UPDATE credentials
+                    SET credential_type = ?, encrypted_payload = ?, status = ?, scopes = ?,
+                        updated_at = ?, last_verified_at = ?, imported_from = ?, expiry = ?, crypto_version = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        record.credential_type,
+                        record.encrypted_payload,
+                        record.status.value,
+                        json.dumps(record.scopes),
+                        record.updated_at.isoformat(),
+                        record.last_verified_at.isoformat() if record.last_verified_at else None,
+                        record.imported_from,
+                        record.expiry.isoformat() if record.expiry else None,
+                        record.crypto_version,
+                        record.id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO credentials (
+                        id, service, alias, credential_type, encrypted_payload, status, scopes,
+                        created_at, updated_at, last_verified_at, imported_from, expiry, crypto_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record.id,
+                        record.service,
+                        record.alias,
+                        record.credential_type,
+                        record.encrypted_payload,
+                        record.status.value,
+                        json.dumps(record.scopes),
+                        record.created_at.isoformat(),
+                        record.updated_at.isoformat(),
+                        record.last_verified_at.isoformat() if record.last_verified_at else None,
+                        record.imported_from,
+                        record.expiry.isoformat() if record.expiry else None,
+                        record.crypto_version,
+                    ),
+                )
+            conn.commit()
+        return record
+
     def list_credentials(self) -> list[CredentialRecord]:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
