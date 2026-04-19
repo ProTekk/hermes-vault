@@ -57,6 +57,26 @@ Reduce false auth failures, secret sprawl, and uncontrolled credential access in
 - Operators are expected to consolidate plaintext and imported copies into a single canonical vault record
 - Long-lived plaintext duplicates under managed Hermes paths are not considered acceptable steady state
 
+## SSH Credential Extension
+
+### Host-scoped access control
+
+- Policy supports `allowed_hosts` and `allowed_jump_hosts` per agent
+- `check_host_access()` validates agent can reach a specific host
+- `require_host_match` enforces that SSH credentials are only used against authorized hosts
+
+### SSH key delivery
+
+- `get_ssh_material()` writes private keys to `hermes-vault-ssh-{uuid}.key` temp files
+- Temp files are created with `chmod 600` and tracked via `HERMES_VAULT_KEY_FILE` env var
+- Caller is responsible for cleanup after the temp file TTL expires
+
+### SSH verification
+
+- `_verify_ssh()` connects to the target host using paramiko
+- Executes a lightweight `echo ok` command to confirm the session works
+- Classifies failures into auth, protocol, network, or unknown categories
+
 ## Residual Risks
 
 - Local compromise of the operator account still threatens the vault

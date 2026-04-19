@@ -72,4 +72,8 @@ This keeps repository code separate from live secrets and operator state.
 - Add new provider verifiers in `verifier.py`
 - Extend broker env mappings in `broker.py`
 - Add policy fields in `models.py` and `policy.py`
+- Add SSH key import from `~/.ssh/config` via `scanner.scan_ssh_config()`
+- Import from SSH config files with `hermes-vault import-ssh`
+- Add SSH key material to vault with `hermes-vault add-ssh-key`
+- Get ephemeral SSH key files via `hermes-vault broker ssh`
 
